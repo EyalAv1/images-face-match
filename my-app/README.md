@@ -1,36 +1,113 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# findYou: find your wedding photos with a selfie
 
-## Getting Started
+Guests open a link, take a selfie with their phone's camera, and see only the
+photos they appear in. They can download all of them or pick some.
 
-First, run the development server:
+## How it keeps photos private
+
+| Rule | How it's enforced |
+| --- | --- |
+| Selfie must be taken live, no uploads | The page has no file picker. The only input is the live camera (`getUserMedia`). The server only accepts a JPEG/PNG/WebP body from that capture, and the selfie is analyzed in memory and never saved. |
+| Guests never get access to the folder | The photo folder is private and shared only with a Google service account. The browser never sees a Drive link, file id or file name list. The server downloads photos itself. |
+| Guests only see their own photos | A selfie creates a random, 30-minute, `httpOnly` session that holds the list of matched photos. Every image and download request is checked against that list. Photos are addressed by position in *your* list (`/api/photos/0`, `/api/photos/1`, ...), so there's no way to ask for a photo outside it. |
+| "Download all" = only matched photos | `/api/download` zips exactly the session's matched photos. `?select=0,3` downloads a subset; positions outside the match are ignored. |
+
+Also: per-IP rate limit on selfie attempts (20 per 10 minutes by default), the
+camera permission is restricted to this site, and admin endpoints are off
+unless `ADMIN_TOKEN` is set.
+
+> Note: a browser can't *prove* a picture came from a camera. Someone
+> technical could send a stored image to the API directly. If that matters,
+> add a liveness check (e.g. a "turn your head" step) later.
+
+## How matching works
+
+Free, open-source face AI running on the server (no paid API, photos never
+leave your server and Drive):
+
+1. **Indexing (once per photo).** On startup, and every 30 minutes, the server
+   lists the Drive folder (including sub-folders), finds every face with the
+   [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+   detector (also scanning tiles so small faces in group shots are found),
+   and stores a 128-number "face fingerprint" from
+   [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+   for each face, plus a small thumbnail. Only new or changed photos are processed.
+2. **Matching (per selfie).** The selfie's biggest face is fingerprinted and
+   compared with every stored face. Photos with a face above
+   `MATCH_THRESHOLD` (default 0.42 cosine similarity) are returned.
+
+Both models are downloaded automatically by `npm install` (`npm run models`).
+
+## Storage: Google Drive (recommended)
+
+Drive is free, the photographer can just drop photos into a folder, and a
+service account keeps it private.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/) create a
+   project, enable the **Google Drive API**.
+2. **IAM & Admin → Service Accounts → Create**. Open it, **Keys → Add key →
+   JSON**. Keep the downloaded file secret.
+3. In Google Drive, share the wedding folder with the service account's email
+   (`...@...iam.gserviceaccount.com`) as **Viewer**. Don't make the folder public.
+4. Copy the folder id from its URL: `drive.google.com/drive/folders/<THIS_PART>`.
+5. Set `GOOGLE_DRIVE_FOLDER_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (see `.env.example`).
+
+You can also point `LOCAL_PHOTOS_DIR` at a folder on the server instead.
+
+## Run locally
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cd my-app
+npm install            # also downloads the face models into ./models
+cp .env.example .env   # fill in Drive settings, or set LOCAL_PHOTOS_DIR
+npm run dev            # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The camera works on `localhost` and on HTTPS sites only. To test on a phone,
+deploy it or use an HTTPS tunnel.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Useful commands:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm test               # unit + end-to-end matching tests
+npm run index          # build/refresh the face index from the CLI
+npm run index -- --full
+```
 
-## Learn More
+## Deploy
 
-To learn more about Next.js, take a look at the following resources:
+Face matching needs a normal server (not serverless) with **at least 1 GB of
+RAM** and a **persistent disk** for the index and thumbnails. The included
+`Dockerfile` works on Render, Railway, Fly.io, or any VPS:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+docker build -t findyou .
+docker run -p 3000:3000 -v findyou-data:/data --env-file .env findyou
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+On Render: New → Web Service → this repo, root directory `my-app`, runtime
+Docker, add a disk mounted at `/data`, and set the environment variables.
 
-## Deploy on Vercel
+Indexing speed is roughly 2–5 photos per second per CPU, so 2,000 photos take
+about 10–20 minutes the first time. Check progress with:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+curl -H "Authorization: Bearer $ADMIN_TOKEN" https://your-site/api/admin/status
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://your-site/api/admin/reindex
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Tuning
+
+- Guests see strangers' photos → raise `MATCH_THRESHOLD` (e.g. 0.48).
+- Guests are missing photos → lower it (not below ~0.36).
+
+## Code map
+
+- `components/FaceFinder.tsx`: the whole guest UI (camera, gallery, select, download)
+- `app/api/match`: selfie → matched photos + private session
+- `app/api/photos/[n]`: thumbnail/preview of match #n (session-checked)
+- `app/api/download`: original files, one or a ZIP (session-checked)
+- `lib/face/`: face detection, alignment and fingerprints (ONNX Runtime)
+- `lib/face-index.ts`: incremental indexing and matching
+- `lib/storage/`: Google Drive and local folder sources
+- `instrumentation.ts`: starts indexing when the server boots
