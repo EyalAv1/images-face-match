@@ -16,6 +16,10 @@ import {
 export const DETECTOR_FILE = "face_detection_yunet_2023mar.onnx";
 export const RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx";
 
+// Keep memory low on small servers: no libvips cache, one image at a time.
+sharp.cache(false);
+sharp.concurrency(1);
+
 const DET_SIZE = 640; // YuNet ONNX model has a fixed 640x640 input
 const STRIDES = [8, 16, 32] as const;
 
@@ -64,7 +68,7 @@ export class FaceEngine {
         throw new Error(`Face model missing: ${p}. Run "npm run models" to download the models.`);
       }
     }
-    const opts: ort.InferenceSession.SessionOptions = { logSeverityLevel: 3 };
+    const opts: ort.InferenceSession.SessionOptions = { logSeverityLevel: 3, enableCpuMemArena: false };
     const [detector, recognizer] = await Promise.all([
       ort.InferenceSession.create(detPath, opts),
       ort.InferenceSession.create(recPath, opts),

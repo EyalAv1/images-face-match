@@ -30,7 +30,7 @@ export const config = {
     return num("INDEX_MAX_SIDE", 1600);
   },
   get indexConcurrency() {
-    return Math.max(1, num("INDEX_CONCURRENCY", 2));
+    return Math.max(1, num("INDEX_CONCURRENCY", 1));
   },
   get adminToken() {
     return process.env.ADMIN_TOKEN || "";

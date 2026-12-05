@@ -78,7 +78,29 @@ npm run index          # build/refresh the face index from the CLI
 npm run index -- --full
 ```
 
-## Deploy
+## Run it for guests for free (from your computer)
+
+```bash
+cd my-app
+npm install                 # first time only
+npm run share
+```
+
+Put your Google key file in the `my-app` folder (for example `google-key.json`)
+and create `my-app/.env` with:
+
+```
+GOOGLE_SERVICE_ACCOUNT_FILE=google-key.json
+```
+
+`npm run share` builds the app, starts it, and prints a public
+`https://....trycloudflare.com` link (a free Cloudflare quick tunnel, no
+account needed). Send that link to guests. It works while the window stays
+open and the computer is awake and online. The link changes each time you
+restart, so send the new one if you restart. `npm run share -- --no-build`
+skips the build when nothing changed.
+
+## Deploy to a server
 
 Face matching needs a normal server (not serverless) with **at least 1 GB of
 RAM** and a **persistent disk** for the index and thumbnails. The included
