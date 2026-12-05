@@ -23,6 +23,26 @@ if (fs.existsSync(".env")) process.loadEnvFile(".env");
     console.log(`Folder access:   OK ("${name}")`);
   } catch (err) {
     console.log(`Folder access:   FAILED\n  ${(err as Error).message}`);
+    // Show what this account *can* see, to spot a wrong folder or a share that didn't apply.
+    try {
+      const seen = await drive.api.files.list({
+        q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+        fields: "files(id, name, owners(emailAddress))",
+        pageSize: 20,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+      });
+      const folders = seen.data.files ?? [];
+      console.log(`\nFolders shared with ${drive.serviceAccountEmail}: ${folders.length}`);
+      for (const f of folders) console.log(`  ${f.name}  id=${f.id}  owner=${f.owners?.[0]?.emailAddress ?? "?"}`);
+      if (folders.length === 0) {
+        console.log("  None. The share hasn't reached this account: check the email in Drive's Share window, and that the folder's owner approved it.");
+      } else {
+        console.log("\nIf your wedding folder is listed with a different id, set GOOGLE_DRIVE_FOLDER_ID=<that id> in .env.");
+      }
+    } catch {
+      // ignore
+    }
     process.exit(1);
   }
 
