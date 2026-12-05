@@ -28,3 +28,21 @@ describe("geometry", () => {
     expect(makeTiles(500, 500, 800, 200)).toEqual([]);
   });
 });
+
+import { yawScore } from "@/lib/face/geometry";
+import { facePenalty } from "@/lib/face-index";
+
+describe("face quality", () => {
+  it("measures head turn from landmarks", () => {
+    const frontal: [number, number][] = [[40, 50], [70, 50], [55, 65], [45, 80], [65, 80]];
+    const profile: [number, number][] = [[40, 50], [70, 50], [72, 65], [45, 80], [65, 80]];
+    expect(yawScore(frontal)).toBeLessThan(0.05);
+    expect(yawScore(profile)).toBeGreaterThan(0.5);
+  });
+
+  it("asks small or turned faces for a stronger match", () => {
+    expect(facePenalty(120, 0.1)).toBe(0);
+    expect(facePenalty(40, 0.1)).toBeCloseTo(0.05);
+    expect(facePenalty(40, 0.6)).toBeCloseTo(0.1);
+  });
+});

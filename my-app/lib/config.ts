@@ -11,13 +11,13 @@ export const config = {
     return process.env.DATA_DIR || path.join(process.cwd(), "data");
   },
   /**
-   * Cosine similarity needed to count a face as "you". OpenCV suggests 0.363
-   * for SFace; we default a bit higher so guests are less likely to see
-   * strangers' photos. Raise it if you see wrong matches, lower it if people
-   * are missing photos.
+   * Cosine similarity needed to count a face as "you". Raise it if you see
+   * wrong matches, lower it if people are missing photos.
    */
-  get matchThreshold() {
-    return num("MATCH_THRESHOLD", 0.42);
+  /** Override for the per-model default in lib/face-index.ts (ArcFace 0.40, SFace 0.48). */
+  get matchThresholdOverride(): number | null {
+    const n = Number(process.env.MATCH_THRESHOLD);
+    return process.env.MATCH_THRESHOLD && Number.isFinite(n) ? n : null;
   },
   get sessionTtlMinutes() {
     return num("SESSION_TTL_MINUTES", 30);

@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { config } from "@/lib/config";
 import { decodeImage, getEngine } from "@/lib/face/engine";
+import { yawScore } from "@/lib/face/geometry";
 import { findMatches, getIndexStatus, getPhoto, loadIndex } from "@/lib/face-index";
 import { json } from "@/lib/http";
 import { allow, clientIp } from "@/lib/rate-limit";
@@ -47,12 +48,15 @@ export async function POST(req: Request) {
   }
 
   if (faces.length === 0) {
-    return json({ error: "We couldn't see a face. Make sure your face is well lit and fills the circle." }, 422);
+    return json({ error: "We couldn't see a face. Make sure your face is well lit and fills the oval." }, 422);
   }
   // The person taking the selfie is the biggest face in the frame.
   const me = faces.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a));
-  if (Math.min(me.w, me.h) < 60) {
-    return json({ error: "Please move closer so your face fills the circle." }, 422);
+  if (Math.min(me.w, me.h) < 90) {
+    return json({ error: "Please move closer so your face fills the oval." }, 422);
+  }
+  if (yawScore(me.landmarks) > 0.3) {
+    return json({ error: "Please look straight at the camera and try again." }, 422);
   }
 
   const keys = findMatches(me.embedding);

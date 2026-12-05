@@ -15,6 +15,17 @@ import {
 
 export const DETECTOR_FILE = "face_detection_yunet_2023mar.onnx";
 export const RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx";
+/** InsightFace ArcFace R50 (WebFace600K): far more accurate in big galleries. */
+export const ARCFACE_FILE = "w600k_r50.onnx";
+
+export type RecognizerKind = "arcface" | "sface";
+
+/** Which recognizer to use: RECOGNIZER env, else ArcFace when its model is present. */
+export function recognizerKind(dir: string): RecognizerKind {
+  const want = process.env.RECOGNIZER;
+  if (want === "sface" || want === "arcface") return want;
+  return fs.existsSync(/*turbopackIgnore: true*/ path.join(dir, ARCFACE_FILE)) ? "arcface" : "sface";
+}
 
 // Keep memory low on small servers: no libvips cache, one image at a time.
 sharp.cache(false);
@@ -58,11 +69,12 @@ export class FaceEngine {
   private constructor(
     private detector: ort.InferenceSession,
     private recognizer: ort.InferenceSession,
+    readonly kind: RecognizerKind,
   ) {}
 
-  static async load(modelDir: string): Promise<FaceEngine> {
+  static async load(modelDir: string, kind: RecognizerKind = recognizerKind(modelDir)): Promise<FaceEngine> {
     const detPath = path.join(modelDir, DETECTOR_FILE);
-    const recPath = path.join(modelDir, RECOGNIZER_FILE);
+    const recPath = path.join(modelDir, kind === "arcface" ? ARCFACE_FILE : RECOGNIZER_FILE);
     for (const p of [detPath, recPath]) {
       if (!fs.existsSync(/*turbopackIgnore: true*/ p)) {
         throw new Error(`Face model missing: ${p}. Run "npm run models" to download the models.`);
@@ -73,7 +85,7 @@ export class FaceEngine {
       ort.InferenceSession.create(detPath, opts),
       ort.InferenceSession.create(recPath, opts),
     ]);
-    return new FaceEngine(detector, recognizer);
+    return new FaceEngine(detector, recognizer, kind);
   }
 
   /** Run YuNet on one square region of the image (scaled to fit 640x640). */
@@ -171,8 +183,10 @@ export class FaceEngine {
   /** Align a detected face to 112x112 and compute its normalized SFace embedding. */
   async embed(img: RawImage, face: DetectedFace): Promise<Float32Array> {
     const m = similarityTransform(face.landmarks, ALIGNED_LANDMARKS_112);
-    const chw = warpSimilarityToCHW(img.data, img.width, img.height, m, 112, 112); // RGB planes
-    const out = await this.recognizer.run({ data: new ort.Tensor("float32", chw, [1, 3, 112, 112]) });
+    const chw = warpSimilarityToCHW(img.data, img.width, img.height, m, 112, 112); // RGB planes, 0..255
+    if (this.kind === "arcface") for (let i = 0; i < chw.length; i++) chw[i] = (chw[i] - 127.5) / 127.5;
+    const input = this.recognizer.inputNames[0];
+    const out = await this.recognizer.run({ [input]: new ort.Tensor("float32", chw, [1, 3, 112, 112]) });
     return l2normalize(out[this.recognizer.outputNames[0]].data as Float32Array);
   }
 
