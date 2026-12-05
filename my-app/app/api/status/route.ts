@@ -4,8 +4,20 @@ import { json } from "@/lib/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Public: only whether the gallery is ready. No counts, names or ids. */
+/**
+ * Public: whether the gallery is ready, plus scan progress so the page never
+ * looks stuck. No photo names, ids or error details.
+ */
 export async function GET() {
   const s = getIndexStatus();
-  return json({ ready: s.photos > 0, indexing: s.state === "running" });
+  const indexing = s.state === "running";
+  let problem: "no-photos" | "error" | null = null;
+  if (s.state === "error") problem = "error";
+  else if (!indexing && s.finishedAt && s.photos === 0) problem = "no-photos";
+  return json({
+    ready: s.photos > 0,
+    indexing,
+    progress: indexing ? { done: s.processed, total: s.total } : null,
+    problem,
+  });
 }
