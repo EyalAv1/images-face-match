@@ -4,6 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type Photo = { n: number; width: number; height: number };
 type Step = "intro" | "camera" | "searching" | "results";
+type GalleryStatus = {
+  ready: boolean;
+  indexing: boolean;
+  progress: { done: number; total: number } | null;
+  problem: "no-photos" | "error" | null;
+};
 
 /**
  * The whole guest flow on one screen:
@@ -17,16 +23,32 @@ export default function FaceFinder() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [viewer, setViewer] = useState<number | null>(null);
-  const [ready, setReady] = useState<boolean | null>(null);
+  const [status, setStatus] = useState<GalleryStatus | null>(null);
+  const ready = status ? status.ready : null;
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  // Check the gallery, and keep checking every few seconds until it's ready.
   useEffect(() => {
-    fetch("/api/status")
-      .then((r) => r.json())
-      .then((s) => setReady(Boolean(s.ready)))
-      .catch(() => setReady(null));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const s: GalleryStatus = await (await fetch("/api/status", { cache: "no-store" })).json();
+        if (stopped) return;
+        setStatus(s);
+        if (s.ready) return;
+      } catch {
+        // server restarting; try again
+      }
+      if (!stopped) timer = setTimeout(check, 5000);
+    };
+    check();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const stopCamera = useCallback(() => {
@@ -148,7 +170,7 @@ export default function FaceFinder() {
           >
             Take a selfie
           </button>
-          {ready === false && <p className="mt-4 text-sm text-zinc-500">The photos are still being prepared. Please check back soon.</p>}
+          {ready === false && status && <PreparingNote status={status} />}
           <p className="mt-6 max-w-sm text-xs text-zinc-400">Your selfie is used once to find your photos and is not saved.</p>
         </section>
       )}
@@ -327,6 +349,15 @@ export default function FaceFinder() {
       )}
     </div>
   );
+}
+
+function PreparingNote({ status }: { status: GalleryStatus }) {
+  let text = "The photos are still being prepared. This page will update by itself.";
+  if (status.problem === "no-photos") text = "No photos have been added yet. Please check back soon.";
+  else if (status.problem === "error") text = "The photos couldn't be loaded right now. Please check back soon.";
+  else if (status.progress && status.progress.total > 0)
+    text = `Preparing the photos: ${status.progress.done} of ${status.progress.total}. This page will update by itself.`;
+  return <p className="mt-4 max-w-sm text-sm text-zinc-500">{text}</p>;
 }
 
 function CameraIcon({ className }: { className?: string }) {

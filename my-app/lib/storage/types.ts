@@ -9,6 +9,8 @@ export interface StoredPhoto {
 
 export interface PhotoStorage {
   readonly kind: string;
+  /** Hint printed when the source looks empty (e.g. which account needs access). */
+  emptyHint?(): string;
   list(): Promise<StoredPhoto[]>;
   read(id: string): Promise<Buffer>;
 }

@@ -9,14 +9,20 @@ import { PhotoStorage, StoredPhoto } from "./types";
 export class GoogleDriveStorage implements PhotoStorage {
   readonly kind = "google-drive";
   private drive: drive_v3.Drive;
+  private clientEmail: string;
 
   constructor(private folderId: string, credentialsJson: string) {
     const credentials = JSON.parse(credentialsJson);
+    this.clientEmail = credentials.client_email ?? "the service account";
     const auth = new google.auth.GoogleAuth({
       credentials,
       scopes: ["https://www.googleapis.com/auth/drive.readonly"],
     });
     this.drive = google.drive({ version: "v3", auth });
+  }
+
+  emptyHint(): string {
+    return `No photos found in Drive folder ${this.folderId}. Share the folder with ${this.clientEmail} (Viewer) and make sure it contains photos.`;
   }
 
   async list(): Promise<StoredPhoto[]> {
@@ -30,8 +36,8 @@ export class GoogleDriveStorage implements PhotoStorage {
       let pageToken: string | undefined;
       do {
         const res = await this.drive.files.list({
-          q: `'${parent}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder')`,
-          fields: "nextPageToken, files(id, name, mimeType, md5Checksum, modifiedTime, size)",
+          q: `'${parent}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`,
+          fields: "nextPageToken, files(id, name, mimeType, md5Checksum, modifiedTime, size, shortcutDetails)",
           pageSize: 1000,
           pageToken,
           supportsAllDrives: true,
@@ -40,7 +46,19 @@ export class GoogleDriveStorage implements PhotoStorage {
         for (const f of res.data.files ?? []) {
           if (!f.id) continue;
           if (f.mimeType === "application/vnd.google-apps.folder") queue.push(f.id);
-          else
+          else if (f.mimeType === "application/vnd.google-apps.shortcut") {
+            // Follow shortcuts to photos or folders stored elsewhere in Drive.
+            const target = f.shortcutDetails;
+            if (!target?.targetId) continue;
+            if (target.targetMimeType === "application/vnd.google-apps.folder") queue.push(target.targetId);
+            else if (target.targetMimeType?.startsWith("image/"))
+              out.push({
+                id: target.targetId,
+                name: f.name ?? target.targetId,
+                mimeType: target.targetMimeType,
+                version: `shortcut-${f.modifiedTime}`,
+              });
+          } else
             out.push({
               id: f.id,
               name: f.name ?? f.id,

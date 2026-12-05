@@ -176,6 +176,7 @@ export function syncIndex(opts: { full?: boolean; log?: (msg: string) => void } 
       });
       status.total = todo.length;
       log(`${files.length} photos in ${storage.kind}, ${todo.length} to analyze`);
+      if (files.length === 0) log(storage.emptyHint?.() ?? "No photos found in the photo folder.");
 
       const results = new Map<string, IndexedPhoto>();
       for (const f of files) {
@@ -201,7 +202,7 @@ export function syncIndex(opts: { full?: boolean; log?: (msg: string) => void } 
             status.failed++;
             log(`failed ${f.name}: ${photo.error}`);
           }
-          if (++sinceSave >= 25) {
+          if (++sinceSave >= 10) {
             sinceSave = 0;
             saveIndex(build());
             log(`${status.processed}/${status.total}`);
