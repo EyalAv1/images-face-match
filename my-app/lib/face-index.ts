@@ -3,13 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { config } from "./config";
-import { decodeImage, FaceEngine, getEngine } from "./face/engine";
-import { dot } from "./face/geometry";
+import { decodeImage, FaceEngine, getEngine, modelDir, recognizerKind, RecognizerKind } from "./face/engine";
+import { dot, yawScore } from "./face/geometry";
 import { getStorage, PhotoStorage, StoredPhoto } from "./storage";
 
 export interface IndexedFace {
   box: [number, number, number, number]; // x, y, w, h as fractions of the photo
-  e: string; // base64 Float32Array (128-d, normalized)
+  e: string; // base64 Float32Array (normalized fingerprint)
+  px?: number; // face width in pixels of the analyzed image
+  yaw?: number; // 0 = frontal, ~0.5+ = profile
 }
 
 export interface IndexedPhoto {
@@ -26,6 +28,8 @@ export interface IndexedPhoto {
 
 export interface FaceIndex {
   version: 1;
+  /** Fingerprints from different models can't be compared; a change forces a full re-scan. */
+  recognizer?: RecognizerKind;
   storage: string;
   updatedAt: string;
   photos: IndexedPhoto[];
@@ -44,7 +48,25 @@ export interface IndexStatus {
 interface LoadedIndex {
   index: FaceIndex;
   byKey: Map<string, IndexedPhoto>;
-  embeddings: { key: string; e: Float32Array }[];
+  embeddings: { key: string; e: Float32Array; penalty: number }[];
+}
+
+/** Default match thresholds per model, tuned to avoid showing strangers' photos. */
+export const DEFAULT_THRESHOLDS: Record<RecognizerKind, number> = { arcface: 0.4, sface: 0.48 };
+
+export function matchThreshold(): number {
+  return config.matchThresholdOverride ?? DEFAULT_THRESHOLDS[recognizerKind(modelDir())];
+}
+
+/**
+ * Small or turned-away faces give noisy fingerprints that can look like
+ * anyone, so they need a stronger match to count.
+ */
+export function facePenalty(px?: number, yaw?: number): number {
+  let p = 0;
+  if (px !== undefined && px < 64) p += 0.05;
+  if (yaw !== undefined && yaw > 0.35) p += 0.05;
+  return p;
 }
 
 // Survive Next.js module re-evaluation in dev.
@@ -76,7 +98,7 @@ function hydrate(index: FaceIndex): LoadedIndex {
   const embeddings: LoadedIndex["embeddings"] = [];
   for (const p of index.photos) {
     byKey.set(p.key, p);
-    for (const f of p.faces) embeddings.push({ key: p.key, e: decodeEmbedding(f.e) });
+    for (const f of p.faces) embeddings.push({ key: p.key, e: decodeEmbedding(f.e), penalty: facePenalty(f.px, f.yaw) });
   }
   return { index, byKey, embeddings };
 }
@@ -85,7 +107,10 @@ export function loadIndex(): LoadedIndex | null {
   if (g.__faceIndex !== undefined && g.__faceIndex !== null) return g.__faceIndex;
   const file = indexPath();
   if (!fs.existsSync(file)) return null;
-  g.__faceIndex = hydrate(JSON.parse(fs.readFileSync(file, "utf8")) as FaceIndex);
+  const index = JSON.parse(fs.readFileSync(file, "utf8")) as FaceIndex;
+  // An index built with another face model is useless for matching: ignore it until re-scanned.
+  if ((index.recognizer ?? "sface") !== recognizerKind(modelDir())) return null;
+  g.__faceIndex = hydrate(index);
   return g.__faceIndex;
 }
 
@@ -111,13 +136,13 @@ export function getIndexStatus(): IndexStatus & { photos: number; faces: number 
 }
 
 /** Keys of photos containing a face similar to `embedding`, in photo-name order. */
-export function findMatches(embedding: Float32Array, threshold = config.matchThreshold): string[] {
+export function findMatches(embedding: Float32Array, threshold = matchThreshold()): string[] {
   const idx = loadIndex();
   if (!idx) return [];
   const best = new Map<string, number>();
-  for (const { key, e } of idx.embeddings) {
+  for (const { key, e, penalty } of idx.embeddings) {
     const s = dot(embedding, e);
-    if (s >= threshold && s > (best.get(key) ?? -1)) best.set(key, s);
+    if (s >= threshold + penalty && s > (best.get(key) ?? -1)) best.set(key, s);
   }
   return idx.index.photos.filter((p) => best.has(p.key)).map((p) => p.key);
 }
@@ -128,7 +153,7 @@ async function indexOne(engine: FaceEngine, storage: PhotoStorage, f: StoredPhot
   try {
     const bytes = await storage.read(f.id);
     const img = await decodeImage(bytes, config.indexMaxSide);
-    const faces = await engine.analyze(img, { tiles: true, minFaceSize: 24 });
+    const faces = await engine.analyze(img, { tiles: true, minFaceSize: 32, scoreThreshold: 0.8 });
 
     fs.mkdirSync(path.dirname(thumbPath(key)), { recursive: true });
     await sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.length), {
@@ -146,6 +171,8 @@ async function indexOne(engine: FaceEngine, storage: PhotoStorage, f: StoredPhot
       faces: faces.map((x) => ({
         box: [x.x / img.width, x.y / img.height, x.w / img.width, x.h / img.height],
         e: encodeEmbedding(x.embedding),
+        px: Math.round(x.w),
+        yaw: Math.round(yawScore(x.landmarks) * 100) / 100,
       })),
     };
   } catch (err) {
@@ -185,6 +212,7 @@ export function syncIndex(opts: { full?: boolean; log?: (msg: string) => void } 
       }
       const build = (): FaceIndex => ({
         version: 1,
+        recognizer: engine.kind,
         storage: storage.kind,
         updatedAt: new Date().toISOString(),
         photos: files.map((f) => results.get(f.id)).filter((p): p is IndexedPhoto => !!p),

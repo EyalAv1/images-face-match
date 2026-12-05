@@ -165,3 +165,15 @@ export function makeTiles(width: number, height: number, size: number, overlap: 
   for (const y of ys) for (const x of xs) tiles.push({ x, y, size });
   return tiles;
 }
+
+/**
+ * Rough head-turn measure from landmarks: 0 = looking straight at the camera,
+ * around 0.5 or more = strong profile. Profile faces give unreliable fingerprints.
+ */
+export function yawScore(landmarks: Point[]): number {
+  if (landmarks.length < 3) return 0;
+  const [re, le, nose] = landmarks;
+  const eyeDist = Math.hypot(le[0] - re[0], le[1] - re[1]) || 1;
+  const midX = (re[0] + le[0]) / 2;
+  return Math.abs(nose[0] - midX) / eyeDist;
+}

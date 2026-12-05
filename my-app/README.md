@@ -22,21 +22,33 @@ unless `ADMIN_TOKEN` is set.
 
 ## How matching works
 
-Free, open-source face AI running on the server (no paid API, photos never
-leave your server and Drive):
+Face AI running on your own machine (no paid API, photos never leave your
+server and Drive):
 
 1. **Indexing (once per photo).** On startup, and every 30 minutes, the server
-   lists the Drive folder (including sub-folders), finds every face with the
+   lists the Drive folder (including sub-folders and shortcuts), finds every
+   face with the
    [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
    detector (also scanning tiles so small faces in group shots are found),
-   and stores a 128-number "face fingerprint" from
-   [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
-   for each face, plus a small thumbnail. Only new or changed photos are processed.
-2. **Matching (per selfie).** The selfie's biggest face is fingerprinted and
-   compared with every stored face. Photos with a face above
-   `MATCH_THRESHOLD` (default 0.42 cosine similarity) are returned.
+   and stores a face fingerprint for each face, plus a small thumbnail. Only
+   new or changed photos are processed.
+2. **Matching (per selfie).** The selfie must show one face looking at the
+   camera. Its fingerprint is compared with every stored face; photos with a
+   face above the match threshold are returned. Small faces (under 64 px) and
+   turned-away faces must match more strongly, because their fingerprints are
+   noisy and can look like anyone.
 
-Both models are downloaded automatically by `npm install` (`npm run models`).
+**Fingerprint model.** By default the app uses **ArcFace R50** from
+[InsightFace](https://github.com/deepinsight/insightface) (`w600k_r50.onnx`),
+which separates different people far better than the lighter
+[SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+model, so strangers' photos don't show up. InsightFace allows its models for
+**non-commercial use only**, which fits a private wedding. To use only the
+Apache-licensed SFace model, install with `SKIP_ARCFACE=1 npm install` or set
+`RECOGNIZER=sface`. Switching models re-scans all photos automatically.
+
+`npm install` downloads the models (`npm run models`; ArcFace is a one-time
+~290 MB download).
 
 ## Storage: Google Drive (recommended)
 
@@ -124,8 +136,10 @@ curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://your-site/api/admin
 
 ## Tuning
 
-- Guests see strangers' photos → raise `MATCH_THRESHOLD` (e.g. 0.48).
-- Guests are missing photos → lower it (not below ~0.36).
+Defaults: `MATCH_THRESHOLD` 0.40 with ArcFace, 0.48 with SFace.
+
+- Guests see strangers' photos → raise it (e.g. 0.45 with ArcFace).
+- Guests are missing photos → lower it (e.g. 0.35 with ArcFace).
 
 ## Code map
 
