@@ -48,9 +48,15 @@ export class GoogleDriveStorage implements PhotoStorage {
       return { name: res.data.name ?? this.folderId };
     } catch (err) {
       const code = (err as { code?: number }).code;
+      const reason = String((err as Error).message ?? "");
+      if (code === 403 && /has not been used|is disabled|accessNotConfigured/i.test(reason)) {
+        throw new Error(
+          `The Google Drive API is turned off for this service account's Cloud project. Enable it at https://console.cloud.google.com/apis/library/drive.googleapis.com (Google said: ${reason.slice(0, 200)})`,
+        );
+      }
       if (code === 404 || code === 403) {
         throw new Error(
-          `The app can't open Drive folder ${this.folderId}. In Drive, share the folder with ${this.clientEmail} as Viewer.`,
+          `The app can't open Drive folder ${this.folderId}. In Drive, share the folder with ${this.clientEmail} as Viewer. (Google said: ${reason.slice(0, 200)})`,
         );
       }
       throw err;
