@@ -49,10 +49,14 @@ service account keeps it private.
    JSON**. Keep the downloaded file secret.
 3. In Google Drive, share the wedding folder with the service account's email
    (`...@...iam.gserviceaccount.com`) as **Viewer**. Don't make the folder public.
-4. Copy the folder id from its URL: `drive.google.com/drive/folders/<THIS_PART>`.
-5. Set `GOOGLE_DRIVE_FOLDER_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` (see `.env.example`).
+4. Set `GOOGLE_SERVICE_ACCOUNT_JSON` (see `.env.example`).
 
-You can also point `LOCAL_PHOTOS_DIR` at a folder on the server instead.
+The wedding folder
+([link](https://drive.google.com/drive/folders/1dHCmrOOjw-Nfrq8Wy_0Xe0KANDM5dBGi))
+is the built-in default (`DEFAULT_DRIVE_FOLDER_ID` in `lib/storage/index.ts`).
+To use a different folder, set `GOOGLE_DRIVE_FOLDER_ID` to the part after
+`/folders/` in its URL. Setting `LOCAL_PHOTOS_DIR` uses a folder on the server
+instead (it takes priority over Drive).
 
 ## Run locally
 

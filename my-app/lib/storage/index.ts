@@ -8,25 +8,35 @@ export type { PhotoStorage, StoredPhoto } from "./types";
 let storage: PhotoStorage | null = null;
 
 /**
+ * The wedding photos folder:
+ * https://drive.google.com/drive/folders/1dHCmrOOjw-Nfrq8Wy_0Xe0KANDM5dBGi
+ * Override with GOOGLE_DRIVE_FOLDER_ID to use a different folder.
+ */
+export const DEFAULT_DRIVE_FOLDER_ID = "1dHCmrOOjw-Nfrq8Wy_0Xe0KANDM5dBGi";
+
+/**
  * Picks the photo source from environment variables:
- *  - GOOGLE_DRIVE_FOLDER_ID + GOOGLE_SERVICE_ACCOUNT_JSON (or GOOGLE_SERVICE_ACCOUNT_FILE)
- *  - or LOCAL_PHOTOS_DIR for a folder on the server.
+ *  - LOCAL_PHOTOS_DIR: a folder on the server (handy for local testing).
+ *  - otherwise the Google Drive folder (GOOGLE_DRIVE_FOLDER_ID, or the wedding
+ *    folder above), read with GOOGLE_SERVICE_ACCOUNT_JSON or GOOGLE_SERVICE_ACCOUNT_FILE.
  */
 export function getStorage(): PhotoStorage {
   if (storage) return storage;
-  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID;
-  if (folderId) {
-    let creds = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
-    if (!creds && process.env.GOOGLE_SERVICE_ACCOUNT_FILE) {
-      creds = fs.readFileSync(process.env.GOOGLE_SERVICE_ACCOUNT_FILE, "utf8");
-    }
-    if (!creds) throw new Error("GOOGLE_DRIVE_FOLDER_ID is set but no service account credentials were given.");
-    storage = new GoogleDriveStorage(folderId, creds);
-  } else if (process.env.LOCAL_PHOTOS_DIR) {
+  if (process.env.LOCAL_PHOTOS_DIR) {
     storage = new LocalFolderStorage(process.env.LOCAL_PHOTOS_DIR);
-  } else {
-    throw new Error("No photo storage configured. Set GOOGLE_DRIVE_FOLDER_ID or LOCAL_PHOTOS_DIR.");
+    return storage;
   }
+  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID || DEFAULT_DRIVE_FOLDER_ID;
+  let creds = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  if (!creds && process.env.GOOGLE_SERVICE_ACCOUNT_FILE) {
+    creds = fs.readFileSync(process.env.GOOGLE_SERVICE_ACCOUNT_FILE, "utf8");
+  }
+  if (!creds) {
+    throw new Error(
+      "Google Drive credentials missing. Set GOOGLE_SERVICE_ACCOUNT_JSON (or GOOGLE_SERVICE_ACCOUNT_FILE), or LOCAL_PHOTOS_DIR to use a local folder.",
+    );
+  }
+  storage = new GoogleDriveStorage(folderId, creds);
   return storage;
 }
 
