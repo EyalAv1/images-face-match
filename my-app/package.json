@@ -11,7 +11,8 @@
     "models": "node scripts/download-models.mjs",
     "index": "tsx scripts/build-index.ts",
     "postinstall": "node scripts/download-models.mjs",
-    "share": "node scripts/share.mjs"
+    "share": "node scripts/share.mjs",
+    "check-drive": "tsx scripts/check-drive.ts"
   },
   "dependencies": {
     "archiver": "^7.0.1",
