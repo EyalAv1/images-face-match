@@ -18,6 +18,8 @@ export function allow(key: string, limit: number, windowMs: number): boolean {
 }
 
 export function clientIp(req: Request): string {
+  const cf = req.headers.get("cf-connecting-ip"); // set by Cloudflare tunnels
+  if (cf) return cf.trim();
   const fwd = req.headers.get("x-forwarded-for");
   return (fwd?.split(",")[0] ?? req.headers.get("x-real-ip") ?? "unknown").trim();
 }

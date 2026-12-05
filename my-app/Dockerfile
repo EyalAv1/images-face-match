@@ -23,4 +23,5 @@ RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]
 EXPOSE 3000
-CMD ["npx", "next", "start"]
+# Run Next directly (npx would keep an extra ~70 MB process alive)
+CMD ["node", "node_modules/next/dist/bin/next", "start"]

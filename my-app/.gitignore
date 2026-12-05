@@ -44,3 +44,6 @@ next-env.d.ts
 /models
 /data
 !.env.example
+# Google service account keys
+*key*.json
+service-account*.json
