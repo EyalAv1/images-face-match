@@ -1,5 +1,11 @@
 import { google, drive_v3 } from "googleapis";
-import { PhotoStorage, StoredPhoto } from "./types";
+import { IMAGE_EXTENSIONS, PhotoStorage, StoredPhoto } from "./types";
+
+const FOLDER = "application/vnd.google-apps.folder";
+const SHORTCUT = "application/vnd.google-apps.shortcut";
+
+export const isPhoto = (mimeType?: string | null, name?: string | null) =>
+  !!mimeType?.startsWith("image/") || (!!name && IMAGE_EXTENSIONS.test(name));
 
 /**
  * Google Drive folder, read through a service account. Share the folder with
@@ -14,8 +20,9 @@ export class GoogleDriveStorage implements PhotoStorage {
   constructor(private folderId: string, credentialsJson: string) {
     const credentials = JSON.parse(credentialsJson);
     this.clientEmail = credentials.client_email ?? "the service account";
-    const auth = new google.auth.GoogleAuth({
-      credentials,
+    const auth = new google.auth.JWT({
+      email: credentials.client_email,
+      key: credentials.private_key,
       scopes: ["https://www.googleapis.com/auth/drive.readonly"],
     });
     this.drive = google.drive({ version: "v3", auth });
@@ -25,7 +32,33 @@ export class GoogleDriveStorage implements PhotoStorage {
     return `No photos found in Drive folder ${this.folderId}. Share the folder with ${this.clientEmail} (Viewer) and make sure it contains photos.`;
   }
 
+  get serviceAccountEmail() {
+    return this.clientEmail;
+  }
+
+  get api() {
+    return this.drive;
+  }
+
+  /** Throws a clear error if the service account can't open the folder. */
+  async checkAccess(): Promise<{ name: string }> {
+    try {
+      const res = await this.drive.files.get({ fileId: this.folderId, fields: "id, name, mimeType", supportsAllDrives: true });
+      if (res.data.mimeType !== FOLDER) throw new Error(`Drive item ${this.folderId} is not a folder.`);
+      return { name: res.data.name ?? this.folderId };
+    } catch (err) {
+      const code = (err as { code?: number }).code;
+      if (code === 404 || code === 403) {
+        throw new Error(
+          `The app can't open Drive folder ${this.folderId}. In Drive, share the folder with ${this.clientEmail} as Viewer.`,
+        );
+      }
+      throw err;
+    }
+  }
+
   async list(): Promise<StoredPhoto[]> {
+    await this.checkAccess();
     const out: StoredPhoto[] = [];
     const queue = [this.folderId];
     const seen = new Set<string>();
@@ -36,7 +69,8 @@ export class GoogleDriveStorage implements PhotoStorage {
       let pageToken: string | undefined;
       do {
         const res = await this.drive.files.list({
-          q: `'${parent}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut')`,
+          // List everything and filter here: uploads sometimes get a generic mime type.
+          q: `'${parent}' in parents and trashed = false`,
           fields: "nextPageToken, files(id, name, mimeType, md5Checksum, modifiedTime, size, shortcutDetails)",
           pageSize: 1000,
           pageToken,
@@ -45,24 +79,24 @@ export class GoogleDriveStorage implements PhotoStorage {
         });
         for (const f of res.data.files ?? []) {
           if (!f.id) continue;
-          if (f.mimeType === "application/vnd.google-apps.folder") queue.push(f.id);
-          else if (f.mimeType === "application/vnd.google-apps.shortcut") {
+          if (f.mimeType === FOLDER) queue.push(f.id);
+          else if (f.mimeType === SHORTCUT) {
             // Follow shortcuts to photos or folders stored elsewhere in Drive.
             const target = f.shortcutDetails;
             if (!target?.targetId) continue;
-            if (target.targetMimeType === "application/vnd.google-apps.folder") queue.push(target.targetId);
-            else if (target.targetMimeType?.startsWith("image/"))
+            if (target.targetMimeType === FOLDER) queue.push(target.targetId);
+            else if (isPhoto(target.targetMimeType, f.name))
               out.push({
                 id: target.targetId,
                 name: f.name ?? target.targetId,
-                mimeType: target.targetMimeType,
+                mimeType: target.targetMimeType?.startsWith("image/") ? target.targetMimeType : "image/jpeg",
                 version: `shortcut-${f.modifiedTime}`,
               });
-          } else
+          } else if (isPhoto(f.mimeType, f.name))
             out.push({
               id: f.id,
               name: f.name ?? f.id,
-              mimeType: f.mimeType ?? "image/jpeg",
+              mimeType: f.mimeType?.startsWith("image/") ? f.mimeType : "image/jpeg",
               version: f.md5Checksum ?? `${f.modifiedTime}-${f.size}`,
             });
         }
