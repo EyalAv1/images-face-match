@@ -40,8 +40,17 @@ export async function GET(req: Request) {
   const used = new Set<string>();
   (async () => {
     try {
-      for (const key of keys) {
-        const { photo, bytes } = await readOriginal(key);
+      // Download up to 4 originals from Drive at once, but add them in order.
+      const AHEAD = 4;
+      const fetchOne = (k: string) => {
+        const p = readOriginal(k);
+        p.catch(() => {}); // a failure is handled where it's awaited
+        return p;
+      };
+      const pending = keys.slice(0, AHEAD).map(fetchOne);
+      for (let i = 0; i < keys.length; i++) {
+        if (i + AHEAD < keys.length) pending.push(fetchOne(keys[i + AHEAD]));
+        const { photo, bytes } = await pending[i];
         let name = safeFileName(photo.name);
         for (let i = 2; used.has(name.toLowerCase()); i++) name = name.replace(/(\.[^.]*)?$/, `-${i}$1`);
         used.add(name.toLowerCase());

@@ -155,14 +155,16 @@ async function indexOne(engine: FaceEngine, storage: PhotoStorage, f: StoredPhot
     const img = await decodeImage(bytes, config.indexMaxSide);
     const faces = await engine.analyze(img, { tiles: true, minFaceSize: 32, scoreThreshold: 0.8 });
 
+    // Save the gallery thumbnail and the full-screen preview now, while the photo
+    // is already downloaded, so guests never wait for Google Drive.
     fs.mkdirSync(path.dirname(thumbPath(key)), { recursive: true });
-    await sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.length), {
-      raw: { width: img.width, height: img.height, channels: 3 },
-    })
-      .resize({ width: 480, height: 480, fit: "inside" })
-      .jpeg({ quality: 78, mozjpeg: true })
-      .toFile(thumbPath(key));
-    fs.rmSync(previewPath(key), { force: true }); // stale preview of an older version
+    fs.mkdirSync(path.dirname(previewPath(key)), { recursive: true });
+    const raw = () =>
+      sharp(Buffer.from(img.data.buffer, img.data.byteOffset, img.data.length), {
+        raw: { width: img.width, height: img.height, channels: 3 },
+      });
+    await raw().resize({ width: 480, height: 480, fit: "inside" }).jpeg({ quality: 78, mozjpeg: true }).toFile(thumbPath(key));
+    await raw().jpeg({ quality: 82, mozjpeg: true }).toFile(previewPath(key));
 
     return {
       ...base,
@@ -178,6 +180,37 @@ async function indexOne(engine: FaceEngine, storage: PhotoStorage, f: StoredPhot
   } catch (err) {
     return { ...base, width: 0, height: 0, faces: [], error: String((err as Error)?.message ?? err) };
   }
+}
+
+/**
+ * Photos scanned by older versions have no saved preview yet. Make them in the
+ * background once, so opening a photo is instant instead of a Drive download.
+ */
+async function warmPreviews(storage: PhotoStorage, log: (m: string) => void) {
+  const photos = (loadIndex()?.index.photos ?? []).filter((p) => !p.error && !fs.existsSync(previewPath(p.key)));
+  if (photos.length === 0) return;
+  log(`preparing ${photos.length} full-size previews in the background`);
+  let next = 0;
+  let done = 0;
+  const worker = async () => {
+    while (next < photos.length) {
+      const p = photos[next++];
+      try {
+        const out = await sharp(await storage.read(p.id), { failOn: "none" })
+          .rotate()
+          .resize({ width: config.indexMaxSide, height: config.indexMaxSide, fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 82, mozjpeg: true })
+          .toBuffer();
+        fs.mkdirSync(path.dirname(previewPath(p.key)), { recursive: true });
+        fs.writeFileSync(previewPath(p.key), out);
+      } catch {
+        // made on demand later instead
+      }
+      if (++done % 100 === 0) log(`previews ${done}/${photos.length}`);
+    }
+  };
+  await Promise.all(Array.from({ length: config.indexConcurrency }, worker));
+  log("previews ready");
 }
 
 /**
@@ -250,6 +283,7 @@ export function syncIndex(opts: { full?: boolean; log?: (msg: string) => void } 
       saveIndex(build());
       Object.assign(status, { state: "idle", finishedAt: new Date().toISOString() });
       log(`done: ${status.processed} analyzed, ${status.failed} failed`);
+      await warmPreviews(storage, log);
     } catch (err) {
       Object.assign(status, { state: "error", error: String((err as Error)?.message ?? err), finishedAt: new Date().toISOString() });
       log(`error: ${status.error}`);

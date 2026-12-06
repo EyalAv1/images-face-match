@@ -135,6 +135,14 @@ export default function FaceFinder() {
       return next;
     });
 
+  // Preload the photos either side of the open one so swiping feels instant.
+  useEffect(() => {
+    if (viewer === null) return;
+    for (const n of [viewer - 1, viewer + 1]) {
+      if (n >= 0 && n < photos.length) new window.Image().src = `/api/photos/${n}?size=preview&v=${view}`;
+    }
+  }, [viewer, photos.length, view]);
+
   const downloadUrl = (picked?: number[]) =>
     picked && picked.length ? `/api/download?select=${picked.join(",")}` : "/api/download";
 
