@@ -117,10 +117,12 @@ const server = spawn(process.execPath, [nextBin, "start", "-p", String(port)], {
   env: { ...process.env, NODE_ENV: "production" },
 });
 let tunnel = null;
+let restartTimer = null;
 let stopping = false;
 const shutdown = async (code = 0) => {
   if (stopping) return;
   stopping = true;
+  clearTimeout(restartTimer);
   tunnel?.stop();
   server.kill();
   if (netlifyOn) say("Switching the Netlify link to the \"offline\" page...");
@@ -129,6 +131,7 @@ const shutdown = async (code = 0) => {
 };
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
+process.on("SIGHUP", () => shutdown(0)); // terminal window closed
 server.on("exit", (code) => {
   if (stopping) return;
   say("The app stopped.");
@@ -152,45 +155,111 @@ if (!fs.existsSync(bin)) {
   say("Downloading Cloudflare's tunnel tool (one time)...");
   await install(bin);
 }
-tunnel = Tunnel.quick(`http://localhost:${port}`);
-let announced = false;
-tunnel.on("url", async (raw) => {
-  // cloudflared also prints its own API address; only a random subdomain is the guest link.
-  if (announced || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(raw) || raw.includes("//api.")) return;
-  announced = true;
-  const tunnelUrl = raw.replace(/\/$/, "");
-  fs.mkdirSync(path.dirname(publicUrlFile), { recursive: true });
-  fs.writeFileSync(publicUrlFile, tunnelUrl + "\n");
+// Keep the Mac awake while sharing (closing the lid still sleeps it).
+if (process.platform === "darwin") {
+  try {
+    spawn("caffeinate", ["-dims", "-w", String(process.pid)], { stdio: "ignore", detached: true }).unref();
+  } catch {}
+}
 
-  let url = tunnelUrl;
+/**
+ * Free Cloudflare quick tunnels get a new random address whenever they
+ * restart, and they can drop (Wi-Fi change, sleep, Cloudflare hiccup). A
+ * watchdog checks the tunnel every minute; when it's gone it opens a new one
+ * and points the Netlify link at it, so the link guests have keeps working.
+ */
+let tunnelUrl = null;
+let announcedOnce = false;
+let failures = 0;
+
+const scheduleRestart = (why) => {
+  if (stopping || restartTimer) return;
+  say(`\n${why} Opening a new public link in a few seconds...`);
+  tunnelUrl = null;
+  const old = tunnel;
+  tunnel = null;
+  try {
+    old?.stop();
+  } catch {}
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    startTunnel();
+  }, 5000);
+};
+
+async function onTunnelUrl(raw) {
+  const url0 = raw.replace(/\/$/, "");
+  tunnelUrl = url0;
+  failures = 0;
+  fs.mkdirSync(path.dirname(publicUrlFile), { recursive: true });
+  fs.writeFileSync(publicUrlFile, url0 + "\n");
+
+  let url = url0;
   if (netlifyOn) {
     say("Pointing your Netlify link at this computer...");
     // Give the new tunnel a few seconds to come up before Netlify starts forwarding.
     await new Promise((r) => setTimeout(r, 5000));
     try {
-      url = await deployNetlify(proxyFiles(`${tunnelUrl}/:splat`));
+      url = await deployNetlify(proxyFiles(`${url0}/:splat`));
       // Check the forwarding really works before telling you to share it.
       const probe = await fetch(`${url}/api/login`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
       const body = probe ? await probe.text() : "";
       if (!body.includes('"required"')) {
         say(`Netlify is up but isn't forwarding to this computer yet (got ${probe?.status ?? "no answer"}).`);
         say("Guests can use the direct link below in the meantime; please send this message to Claude.");
-        url = tunnelUrl;
+        url = url0;
       }
     } catch (e) {
       say(`Couldn't update Netlify (${e.message}). Check NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID in .env.`);
       say("Guests can use the direct link below in the meantime.");
     }
   }
+  if (announcedOnce && netlifyOn && url !== url0) {
+    say(`Reconnected. ${url} works again (no need to send guests anything new).\n`);
+    return;
+  }
+  announcedOnce = true;
   const line = "=".repeat(url.length + 4);
   say(`\n${line}\n  ${url}\n${line}`);
-  say(netlifyOn && url !== tunnelUrl
+  say(netlifyOn && url !== url0
     ? "Send this link to your guests. It stays the same every time; it works while this window stays open."
     : "Send this link to your guests. It works while this window stays open.");
   say("The first scan of the Drive folder can take a while; the page says when photos are ready.");
+  say("Keep this window open and the computer awake, plugged in and with the lid open.");
   say("Press Ctrl+C to stop.\n");
-});
-tunnel.on("error", (e) => say(`Tunnel error: ${e.message}`));
-tunnel.on("exit", (code) => {
-  if (code) say(`Public link closed (code ${code}). Check your internet connection and run "npm run share -- --no-build" again.`);
-});
+}
+
+function startTunnel() {
+  if (stopping) return;
+  const t = Tunnel.quick(`http://localhost:${port}`);
+  tunnel = t;
+  let got = false;
+  t.on("url", (raw) => {
+    // cloudflared also prints its own API address; only a random subdomain is the guest link.
+    if (got || tunnel !== t || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(raw) || raw.includes("//api.")) return;
+    got = true;
+    onTunnelUrl(raw).catch((e) => say(`Couldn't set up the link: ${e.message}`));
+  });
+  t.on("error", (e) => say(`Tunnel error: ${e.message}`));
+  t.on("exit", (code) => {
+    if (tunnel === t) scheduleRestart(`The public link closed (code ${code ?? "?"}).`);
+  });
+  // If no address shows up within a minute, try again.
+  setTimeout(() => {
+    if (!got && tunnel === t) scheduleRestart("The public link didn't start.");
+  }, 60_000);
+}
+
+// Watchdog: is the current tunnel still reachable from the internet?
+setInterval(async () => {
+  if (stopping || !tunnelUrl || restartTimer) return;
+  const url = tunnelUrl;
+  const ok = await fetch(`${url}/api/login`, { signal: AbortSignal.timeout(15_000) })
+    .then((r) => r.status < 500)
+    .catch(() => false);
+  if (url !== tunnelUrl) return;
+  failures = ok ? 0 : failures + 1;
+  if (failures >= 2) scheduleRestart("The public link stopped working.");
+}, 60_000).unref();
+
+startTunnel();

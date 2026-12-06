@@ -141,6 +141,12 @@ straight to the tunnel with a 15-minute link, because Netlify cuts forwarded
 requests off after about 26 seconds. When you stop with Ctrl+C the site
 switches to a "photos are offline right now" page.
 
+Quick tunnels can drop (Wi-Fi change, sleep, a Cloudflare hiccup) and come
+back with a new address. `npm run share` checks the tunnel every minute and,
+if it's gone, opens a new one and re-points the Netlify link automatically,
+so the link guests have keeps working. On a Mac it also keeps the computer
+awake while sharing; closing the lid still puts it to sleep.
+
 ## Deploy to a server
 
 Face matching needs a normal server (not serverless) with **at least 1 GB of
