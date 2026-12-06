@@ -6,6 +6,12 @@ export const SESSION_COOKIE = "fy_session";
 export interface MatchSession {
   /** Photo keys this guest is allowed to see, in display order. */
   photos: string[];
+  /**
+   * Public, per-match id put in every image URL. Photo URLs are positions
+   * ("photo 0, 1, 2..."), so without it the browser would show cached photos
+   * from an earlier selfie on the same device.
+   */
+  view: string;
   expiresAt: number;
 }
 
@@ -21,7 +27,11 @@ function sweep() {
 export function createSession(photos: string[]): { id: string; session: MatchSession } {
   sweep();
   const id = crypto.randomBytes(32).toString("base64url");
-  const session = { photos, expiresAt: Date.now() + config.sessionTtlMinutes * 60_000 };
+  const session = {
+    photos,
+    view: crypto.randomBytes(12).toString("base64url"),
+    expiresAt: Date.now() + config.sessionTtlMinutes * 60_000,
+  };
   sessions.set(id, session);
   return { id, session };
 }
