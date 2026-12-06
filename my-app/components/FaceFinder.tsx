@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import GallerySaver, { detectPlatform, type SavePlatform } from "./GallerySaver";
 
 type Photo = { n: number; width: number; height: number };
 type Step = "intro" | "camera" | "searching" | "results";
@@ -28,6 +29,9 @@ export default function FaceFinder() {
   // null = still checking; true = show the password screen
   const [locked, setLocked] = useState<boolean | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const platform = useSyncExternalStore<SavePlatform>(noSubscribe, detectPlatform, () => "desktop");
+  const [saveJob, setSaveJob] = useState<number[] | null>(null);
+  const verb = platform === "desktop" ? "Download" : "Save";
   const ready = status ? status.ready : null;
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -179,6 +183,12 @@ export default function FaceFinder() {
     } finally {
       setTimeout(() => setDownloading(false), 3000);
     }
+  };
+
+  // Phones save straight into the gallery; computers get a file / ZIP.
+  const getPhotos = (picked?: number[]) => {
+    if (platform === "desktop") return download(picked);
+    setSaveJob(picked?.length ? [...picked].sort((a, b) => a - b) : photos.map((p) => p.n));
   };
 
   if (locked === null) return <div className="min-h-dvh" />;
@@ -349,19 +359,19 @@ export default function FaceFinder() {
             <div className="mx-auto flex max-w-5xl items-center justify-end gap-3">
               {selecting ? (
                 <button
-                  onClick={() => download([...selected])}
+                  onClick={() => getPhotos([...selected])}
                   disabled={!selected.size || downloading}
                   className="rounded-full bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800 disabled:bg-zinc-300"
                 >
-                  {downloading ? "Starting download…" : `Download ${selected.size || ""} selected`}
+                  {downloading ? "Starting download…" : `${verb} ${selected.size || ""} selected`}
                 </button>
               ) : (
                 <button
-                  onClick={() => download()}
+                  onClick={() => getPhotos()}
                   disabled={downloading}
                   className="rounded-full bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800 disabled:bg-zinc-300"
                 >
-                  {downloading ? "Starting download…" : `Download all ${photos.length}`}
+                  {downloading ? "Starting download…" : `${verb} all ${photos.length}`}
                 </button>
               )}
             </div>
@@ -377,11 +387,11 @@ export default function FaceFinder() {
             </span>
             <div className="flex gap-2">
               <button
-                onClick={() => download([viewer])}
+                onClick={() => getPhotos([viewer])}
                 disabled={downloading}
                 className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20 disabled:opacity-50"
               >
-                {downloading ? "Starting…" : "Download"}
+                {downloading ? "Starting…" : verb}
               </button>
               <button onClick={() => setViewer(null)} className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20">
                 Close
@@ -404,9 +414,12 @@ export default function FaceFinder() {
           </div>
         </div>
       )}
+      {saveJob && platform !== "desktop" && <GallerySaver photos={saveJob} platform={platform} onClose={() => setSaveJob(null)} />}
     </div>
   );
 }
+
+const noSubscribe = () => () => {};
 
 function PasswordGate({ onUnlock }: { onUnlock: () => void }) {
   const [password, setPassword] = useState("");
