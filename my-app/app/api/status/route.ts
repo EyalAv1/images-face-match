@@ -1,3 +1,4 @@
+import { requireGuest } from "@/lib/auth";
 import { getIndexStatus } from "@/lib/face-index";
 import { json } from "@/lib/http";
 
@@ -9,6 +10,8 @@ export const dynamic = "force-dynamic";
  * looks stuck. No photo names, ids or error details.
  */
 export async function GET() {
+  const denied = await requireGuest();
+  if (denied) return denied;
   const s = getIndexStatus();
   const indexing = s.state === "running";
   let problem: "no-photos" | "error" | null = null;

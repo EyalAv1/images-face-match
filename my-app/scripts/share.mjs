@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { bin, install, Tunnel } from "cloudflared";
+import { zipSync, strToU8 } from "fflate";
 
 const root = process.cwd();
 const port = Number(process.env.PORT || 3000);
@@ -14,6 +15,7 @@ const say = (msg = "") => console.log(msg);
 
 // 1. Settings check
 const envFile = path.join(root, ".env");
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 const env = fs.existsSync(envFile) ? fs.readFileSync(envFile, "utf8") : "";
 const has = (key) => new RegExp(`^\\s*${key}\\s*=\\s*\\S`, "m").test(env) || !!process.env[key];
 if (!has("GOOGLE_SERVICE_ACCOUNT_JSON") && !has("GOOGLE_SERVICE_ACCOUNT_FILE") && !has("LOCAL_PHOTOS_DIR")) {
@@ -21,6 +23,49 @@ if (!has("GOOGLE_SERVICE_ACCOUNT_JSON") && !has("GOOGLE_SERVICE_ACCOUNT_FILE") &
   say("Create a file named .env in this folder (copy .env.example) and set");
   say("GOOGLE_SERVICE_ACCOUNT_FILE=path/to/your-key.json   (or paste the JSON into GOOGLE_SERVICE_ACCOUNT_JSON)\n");
   process.exit(1);
+}
+if (!process.env.APP_PASSWORD) say("Note: no APP_PASSWORD in .env, so anyone with the link can open the app.");
+
+// Optional fixed link on Netlify that forwards to this computer.
+const netlifyToken = process.env.NETLIFY_AUTH_TOKEN?.trim();
+const netlifySite = process.env.NETLIFY_SITE_ID?.trim();
+const netlifyOn = !!(netlifyToken && netlifySite);
+const publicUrlFile = path.join(process.env.DATA_DIR || path.join(root, "data"), "public-url.txt");
+
+/** Replace the Netlify site with these files (a tiny static deploy). */
+async function deployNetlify(files) {
+  const zip = zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])));
+  const res = await fetch(`https://api.netlify.com/api/v1/sites/${netlifySite}/deploys`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${netlifyToken}`, "content-type": "application/zip" },
+    body: zip,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`Netlify said ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const deploy = await res.json();
+  // Wait until it's live so the link we print works right away.
+  for (let i = 0; i < 30 && deploy.state !== "ready"; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const r = await fetch(`https://api.netlify.com/api/v1/deploys/${deploy.id}`, {
+      headers: { authorization: `Bearer ${netlifyToken}` },
+    });
+    if (r.ok) Object.assign(deploy, await r.json());
+  }
+  return deploy.ssl_url || deploy.url;
+}
+
+const OFFLINE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>findYou</title>
+<style>body{margin:0;min-height:100dvh;display:grid;place-items:center;font-family:system-ui,sans-serif;background:#faf5ff;color:#3b0764;text-align:center;padding:24px}p{color:#52525b}</style></head>
+<body><div><h1>Find your wedding photos</h1><p>The photos are offline right now. Please try again a little later.</p></div></body></html>`;
+
+async function goOffline() {
+  try {
+    fs.rmSync(publicUrlFile, { force: true });
+  } catch {}
+  if (!netlifyOn) return;
+  try {
+    await deployNetlify({ "index.html": OFFLINE_PAGE, _redirects: "/* /index.html 200\n" });
+  } catch {}
 }
 
 // 2. Build
@@ -37,23 +82,28 @@ const server = spawn(process.execPath, [nextBin, "start", "-p", String(port)], {
   env: { ...process.env, NODE_ENV: "production" },
 });
 let tunnel = null;
-const shutdown = (code = 0) => {
+let stopping = false;
+const shutdown = async (code = 0) => {
+  if (stopping) return;
+  stopping = true;
   tunnel?.stop();
   server.kill();
+  if (netlifyOn) say("Switching the Netlify link to the \"offline\" page...");
+  await goOffline();
   process.exit(code);
 };
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 server.on("exit", (code) => {
+  if (stopping) return;
   say("The app stopped.");
-  tunnel?.stop();
-  process.exit(code ?? 1);
+  shutdown(code ?? 1);
 });
 
 for (let i = 0; ; i++) {
   try {
     const r = await fetch(`http://localhost:${port}/api/status`);
-    if (r.ok) break;
+    if (r.status < 500) break; // 401 = password on, still up
   } catch {}
   if (i > 120) {
     say("The app didn't start. See the messages above.");
@@ -69,13 +119,31 @@ if (!fs.existsSync(bin)) {
 }
 tunnel = Tunnel.quick(`http://localhost:${port}`);
 let announced = false;
-tunnel.on("url", (url) => {
+tunnel.on("url", async (raw) => {
   // cloudflared also prints its own API address; only a random subdomain is the guest link.
-  if (announced || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(url) || url.includes("//api.")) return;
+  if (announced || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(raw) || raw.includes("//api.")) return;
   announced = true;
+  const tunnelUrl = raw.replace(/\/$/, "");
+  fs.mkdirSync(path.dirname(publicUrlFile), { recursive: true });
+  fs.writeFileSync(publicUrlFile, tunnelUrl + "\n");
+
+  let url = tunnelUrl;
+  if (netlifyOn) {
+    say("Pointing your Netlify link at this computer...");
+    // Give the new tunnel a few seconds to come up before Netlify starts forwarding.
+    await new Promise((r) => setTimeout(r, 5000));
+    try {
+      url = await deployNetlify({ _redirects: `/* ${tunnelUrl}/:splat 200!\n` });
+    } catch (e) {
+      say(`Couldn't update Netlify (${e.message}). Check NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID in .env.`);
+      say("Guests can use the direct link below in the meantime.");
+    }
+  }
   const line = "=".repeat(url.length + 4);
   say(`\n${line}\n  ${url}\n${line}`);
-  say("Send this link to your guests. It works while this window stays open.");
+  say(netlifyOn && url !== tunnelUrl
+    ? "Send this link to your guests. It stays the same every time; it works while this window stays open."
+    : "Send this link to your guests. It works while this window stays open.");
   say("The first scan of the Drive folder can take a while; the page says when photos are ready.");
   say("Press Ctrl+C to stop.\n");
 });

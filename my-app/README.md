@@ -112,6 +112,35 @@ open and the computer is awake and online. The link changes each time you
 restart, so send the new one if you restart. `npm run share -- --no-build`
 skips the build when nothing changed.
 
+### Guest password
+
+Add `APP_PASSWORD=...` to `.env`. Guests then see a password screen first;
+nothing (status, selfie matching, photos, downloads) works without it. A
+browser that entered it stays unlocked for 30 days. Leave it empty to turn the
+screen off. Never commit the password.
+
+### A fixed link on Netlify (free)
+
+The trycloudflare link changes every restart. To give guests one link that
+never changes, `npm run share` can point a free Netlify site at your computer
+each time it starts:
+
+1. Create a site on Netlify (any name; `eyal-ofek-photos.netlify.app` exists already).
+2. In Netlify, open your avatar → **User settings** → **Applications** →
+   **Personal access tokens** → **New access token**, and copy it.
+3. Add to `.env`:
+   ```
+   NETLIFY_AUTH_TOKEN=the-token
+   NETLIFY_SITE_ID=the site's "Project ID" from Site configuration
+   ```
+
+Then `npm run share` deploys a tiny forwarding rule (`_redirects`) to that site
+and prints the netlify.app link. The face matching still runs on your computer
+(Netlify's servers are too small and too short-lived for it). Downloads go
+straight to the tunnel with a 15-minute link, because Netlify cuts forwarded
+requests off after about 26 seconds. When you stop with Ctrl+C the site
+switches to a "photos are offline right now" page.
+
 ## Deploy to a server
 
 Face matching needs a normal server (not serverless) with **at least 1 GB of

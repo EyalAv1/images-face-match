@@ -18,6 +18,10 @@ export function allow(key: string, limit: number, windowMs: number): boolean {
 }
 
 export function clientIp(req: Request): string {
+  // Behind the Netlify link, Netlify passes on the guest's real address;
+  // otherwise every guest would look like the same Netlify server.
+  const nf = req.headers.get("x-nf-client-connection-ip");
+  if (nf) return nf.trim();
   const cf = req.headers.get("cf-connecting-ip"); // set by Cloudflare tunnels
   if (cf) return cf.trim();
   const fwd = req.headers.get("x-forwarded-for");

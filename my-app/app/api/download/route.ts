@@ -1,8 +1,10 @@
+import { requireGuest } from "@/lib/auth";
 import { Readable } from "node:stream";
 import archiver from "archiver";
 import { currentSession, json, safeFileName } from "@/lib/http";
 import { readOriginal } from "@/lib/photo-files";
 import { resolveSelection } from "@/lib/sessions";
+import { resolveDownloadLink } from "@/lib/download-links";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,13 +13,23 @@ export const dynamic = "force-dynamic";
  * Downloads original photos from this guest's matches only.
  *   /api/download            -> all matched photos
  *   /api/download?select=0,4 -> just those (positions outside the match are ignored)
+ *   /api/download?t=TOKEN    -> a link made by /api/download-link (no cookies needed)
  * One photo comes back as the file itself, several as a ZIP.
  */
 export async function GET(req: Request) {
-  const { session } = await currentSession();
-  if (!session) return json({ error: "Your session expired. Please take a new selfie." }, 401);
-
-  const keys = resolveSelection(session, new URL(req.url).searchParams.get("select"));
+  const params = new URL(req.url).searchParams;
+  let keys: string[];
+  if (params.has("t")) {
+    const linked = resolveDownloadLink(params.get("t"));
+    if (!linked) return json({ error: "This download link expired. Please go back and tap Download again." }, 410);
+    keys = linked;
+  } else {
+    const denied = await requireGuest();
+    if (denied) return denied;
+    const { session } = await currentSession();
+    if (!session) return json({ error: "Your session expired. Please take a new selfie." }, 401);
+    keys = resolveSelection(session, params.get("select"));
+  }
   if (keys.length === 0) return json({ error: "No photos selected." }, 400);
 
   if (keys.length === 1) {

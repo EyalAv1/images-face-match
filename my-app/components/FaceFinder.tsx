@@ -25,18 +25,32 @@ export default function FaceFinder() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [viewer, setViewer] = useState<number | null>(null);
   const [status, setStatus] = useState<GalleryStatus | null>(null);
+  // null = still checking; true = show the password screen
+  const [locked, setLocked] = useState<boolean | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const ready = status ? status.ready : null;
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  // Does this browser still need the guest password?
+  useEffect(() => {
+    fetch("/api/login", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d: { required: boolean; ok: boolean }) => setLocked(d.required && !d.ok))
+      .catch(() => setLocked(false));
+  }, []);
+
   // Check the gallery, and keep checking every few seconds until it's ready.
   useEffect(() => {
+    if (locked !== false) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     const check = async () => {
       try {
-        const s: GalleryStatus = await (await fetch("/api/status", { cache: "no-store" })).json();
+        const res = await fetch("/api/status", { cache: "no-store" });
+        if (res.status === 401) return setLocked(true);
+        const s: GalleryStatus = await res.json();
         if (stopped) return;
         setStatus(s);
         if (s.ready) return;
@@ -50,7 +64,7 @@ export default function FaceFinder() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [locked]);
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -105,6 +119,7 @@ export default function FaceFinder() {
     try {
       const res = await fetch("/api/match", { method: "POST", headers: { "content-type": "image/jpeg" }, body: blob });
       const data = await res.json();
+      if (data.locked) setLocked(true);
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
       setView(data.view);
       setPhotos(data.photos);
@@ -143,8 +158,31 @@ export default function FaceFinder() {
     }
   }, [viewer, photos.length, view]);
 
-  const downloadUrl = (picked?: number[]) =>
-    picked && picked.length ? `/api/download?select=${picked.join(",")}` : "/api/download";
+  // Ask the server where to download from (it may hand back a direct link
+  // that skips the Netlify forwarder, which can't carry big ZIPs).
+  const download = async (picked?: number[]) => {
+    if (downloading) return;
+    setDownloading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/download-link", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ select: picked?.length ? picked.join(",") : null }),
+      });
+      const data = await res.json();
+      if (data.locked) setLocked(true);
+      if (!res.ok) throw new Error(data.error || "Couldn't start the download.");
+      window.location.href = data.url;
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setTimeout(() => setDownloading(false), 3000);
+    }
+  };
+
+  if (locked === null) return <div className="min-h-dvh" />;
+  if (locked) return <PasswordGate onUnlock={() => setLocked(false)} />;
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 pb-28 pt-6 sm:px-6">
@@ -310,17 +348,21 @@ export default function FaceFinder() {
           <div className="fixed inset-x-0 bottom-0 border-t border-violet-100 bg-white/95 px-4 py-3 backdrop-blur">
             <div className="mx-auto flex max-w-5xl items-center justify-end gap-3">
               {selecting ? (
-                <a
-                  href={selected.size ? downloadUrl([...selected]) : undefined}
-                  aria-disabled={!selected.size}
-                  className={`rounded-full px-6 py-3 font-semibold text-white ${selected.size ? "bg-violet-700 hover:bg-violet-800" : "pointer-events-none bg-zinc-300"}`}
+                <button
+                  onClick={() => download([...selected])}
+                  disabled={!selected.size || downloading}
+                  className="rounded-full bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800 disabled:bg-zinc-300"
                 >
-                  Download {selected.size || ""} selected
-                </a>
+                  {downloading ? "Starting download…" : `Download ${selected.size || ""} selected`}
+                </button>
               ) : (
-                <a href={downloadUrl()} className="rounded-full bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800">
-                  Download all {photos.length}
-                </a>
+                <button
+                  onClick={() => download()}
+                  disabled={downloading}
+                  className="rounded-full bg-violet-700 px-6 py-3 font-semibold text-white hover:bg-violet-800 disabled:bg-zinc-300"
+                >
+                  {downloading ? "Starting download…" : `Download all ${photos.length}`}
+                </button>
               )}
             </div>
           </div>
@@ -334,9 +376,13 @@ export default function FaceFinder() {
               {viewer + 1} / {photos.length}
             </span>
             <div className="flex gap-2">
-              <a href={downloadUrl([viewer])} className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20">
-                Download
-              </a>
+              <button
+                onClick={() => download([viewer])}
+                disabled={downloading}
+                className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20 disabled:opacity-50"
+              >
+                {downloading ? "Starting…" : "Download"}
+              </button>
               <button onClick={() => setViewer(null)} className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium hover:bg-white/20">
                 Close
               </button>
@@ -358,6 +404,65 @@ export default function FaceFinder() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function PasswordGate({ onUnlock }: { onUnlock: () => void }) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!password.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Wrong password. Please try again.");
+      onUnlock();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col items-center justify-center px-6 text-center">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/icon.png" alt="" className="mb-4 h-16 w-16 rounded-2xl" />
+      <h1 className="mb-2 text-3xl font-semibold tracking-tight text-violet-950">Find your wedding photos</h1>
+      <p className="mb-8 text-zinc-600">Enter the password you got from the couple.</p>
+      <form onSubmit={submit} className="flex w-full flex-col gap-3">
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoFocus
+          autoComplete="current-password"
+          placeholder="Password"
+          aria-label="Password"
+          className="w-full rounded-2xl border border-violet-200 bg-white px-5 py-4 text-center text-lg outline-none ring-violet-300 focus:ring-4"
+        />
+        {error && (
+          <p role="alert" className="text-sm text-rose-700">
+            {error}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={busy || !password.trim()}
+          className="rounded-full bg-violet-700 px-8 py-4 text-lg font-semibold text-white shadow-lg shadow-violet-300 transition hover:bg-violet-800 disabled:bg-zinc-300 disabled:shadow-none"
+        >
+          {busy ? "Checking…" : "Continue"}
+        </button>
+      </form>
     </div>
   );
 }
