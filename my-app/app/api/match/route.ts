@@ -1,3 +1,4 @@
+import { requireGuest } from "@/lib/auth";
 import { cookies } from "next/headers";
 import { config } from "@/lib/config";
 import { decodeImage, getEngine } from "@/lib/face/engine";
@@ -19,6 +20,8 @@ const ACCEPTED = ["image/jpeg", "image/webp", "image/png"];
  * access to those photos only. The selfie itself is never stored.
  */
 export async function POST(req: Request) {
+  const denied = await requireGuest();
+  if (denied) return denied;
   if (!allow(`match:${clientIp(req)}`, config.matchRateLimit, 10 * 60_000)) {
     return json({ error: "Too many tries. Please wait a few minutes and try again." }, 429);
   }
@@ -83,6 +86,8 @@ export async function POST(req: Request) {
 
 /** "Start over": forget this guest's match. */
 export async function DELETE() {
+  const denied = await requireGuest();
+  if (denied) return denied;
   const store = await cookies();
   deleteSession(store.get(SESSION_COOKIE)?.value);
   store.delete(SESSION_COOKIE);

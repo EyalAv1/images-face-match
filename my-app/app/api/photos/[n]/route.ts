@@ -1,3 +1,4 @@
+import { requireGuest } from "@/lib/auth";
 import { currentSession, json } from "@/lib/http";
 import { readSized } from "@/lib/photo-files";
 
@@ -9,6 +10,8 @@ export const dynamic = "force-dynamic";
  * photo outside the match: the browser never learns storage ids.
  */
 export async function GET(req: Request, ctx: { params: Promise<{ n: string }> }) {
+  const denied = await requireGuest();
+  if (denied) return denied;
   const { session } = await currentSession();
   if (!session) return json({ error: "Your session expired. Please take a new selfie." }, 401);
 
