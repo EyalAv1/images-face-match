@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { bin, install, Tunnel } from "cloudflared";
-import { zipSync, strToU8 } from "fflate";
+import crypto from "node:crypto";
 
 const root = process.cwd();
 const port = Number(process.env.PORT || 3000);
@@ -32,27 +32,62 @@ const netlifySite = process.env.NETLIFY_SITE_ID?.trim();
 const netlifyOn = !!(netlifyToken && netlifySite);
 const publicUrlFile = path.join(process.env.DATA_DIR || path.join(root, "data"), "public-url.txt");
 
-/** Replace the Netlify site with these files (a tiny static deploy). */
-async function deployNetlify(files) {
-  const zip = zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])));
-  const res = await fetch(`https://api.netlify.com/api/v1/sites/${netlifySite}/deploys`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${netlifyToken}`, "content-type": "application/zip" },
-    body: zip,
+const NETLIFY_API = "https://api.netlify.com/api/v1";
+const netlifyFetch = async (url, init = {}) => {
+  const res = await fetch(`${NETLIFY_API}${url}`, {
+    ...init,
+    headers: { authorization: `Bearer ${netlifyToken}`, ...init.headers },
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`Netlify said ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const deploy = await res.json();
-  // Wait until it's live so the link we print works right away.
-  for (let i = 0; i < 30 && deploy.state !== "ready"; i++) {
+  return res.json();
+};
+
+/**
+ * Replace the Netlify site with these files (a tiny static deploy).
+ * Uses the same "file digest" upload as the Netlify CLI: Netlify only turns
+ * _redirects / netlify.toml into forwarding rules that way (a zip upload
+ * stores _redirects as a plain file).
+ */
+async function deployNetlify(files) {
+  const bytes = Object.fromEntries(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)]));
+  const sha = (b) => crypto.createHash("sha1").update(b).digest("hex");
+  const digest = Object.fromEntries(Object.entries(bytes).map(([k, b]) => [`/${k}`, sha(b)]));
+  let deploy = await netlifyFetch(`/sites/${netlifySite}/deploys`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ files: digest }),
+  });
+  // Wait until Netlify has worked out which files it needs.
+  for (let i = 0; i < 30 && deploy.state === "preparing"; i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    const r = await fetch(`https://api.netlify.com/api/v1/deploys/${deploy.id}`, {
-      headers: { authorization: `Bearer ${netlifyToken}` },
-    });
-    if (r.ok) Object.assign(deploy, await r.json());
+    deploy = await netlifyFetch(`/deploys/${deploy.id}`);
   }
-  return deploy.ssl_url || deploy.url;
+  const required = new Set(deploy.required ?? []);
+  for (const [name, b] of Object.entries(bytes)) {
+    if (!required.has(sha(b))) continue;
+    await netlifyFetch(`/deploys/${deploy.id}/files/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream" },
+      body: b,
+    });
+  }
+  // Wait until it's live so the link we print works right away.
+  for (let i = 0; i < 60 && deploy.state !== "ready"; i++) {
+    if (deploy.state === "error") throw new Error(deploy.error_message || "deploy failed");
+    await new Promise((r) => setTimeout(r, 1000));
+    deploy = await netlifyFetch(`/deploys/${deploy.id}`);
+  }
+  const rules = deploy.summary?.messages?.find((m) => /redirect rule/i.test(m.title ?? ""))?.title;
+  if (rules) say(`Netlify: ${rules}`);
+  return (deploy.ssl_url || deploy.url || "").replace(/\/$/, "");
 }
+
+/** Forwarding rule in both formats Netlify understands. */
+const proxyFiles = (target, status = 200) => ({
+  _redirects: `/* ${target} ${status}!\n`,
+  "netlify.toml": `[[redirects]]\n  from = "/*"\n  to = "${target}"\n  status = ${status}\n  force = true\n`,
+});
 
 const OFFLINE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>findYou</title>
 <style>body{margin:0;min-height:100dvh;display:grid;place-items:center;font-family:system-ui,sans-serif;background:#faf5ff;color:#3b0764;text-align:center;padding:24px}p{color:#52525b}</style></head>
@@ -64,7 +99,7 @@ async function goOffline() {
   } catch {}
   if (!netlifyOn) return;
   try {
-    await deployNetlify({ "index.html": OFFLINE_PAGE, _redirects: "/* /index.html 200\n" });
+    await deployNetlify({ "index.html": OFFLINE_PAGE, ...proxyFiles("/index.html") });
   } catch {}
 }
 
@@ -133,7 +168,15 @@ tunnel.on("url", async (raw) => {
     // Give the new tunnel a few seconds to come up before Netlify starts forwarding.
     await new Promise((r) => setTimeout(r, 5000));
     try {
-      url = await deployNetlify({ _redirects: `/* ${tunnelUrl}/:splat 200!\n` });
+      url = await deployNetlify(proxyFiles(`${tunnelUrl}/:splat`));
+      // Check the forwarding really works before telling you to share it.
+      const probe = await fetch(`${url}/api/login`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+      const body = probe ? await probe.text() : "";
+      if (!body.includes('"required"')) {
+        say(`Netlify is up but isn't forwarding to this computer yet (got ${probe?.status ?? "no answer"}).`);
+        say("Guests can use the direct link below in the meantime; please send this message to Claude.");
+        url = tunnelUrl;
+      }
     } catch (e) {
       say(`Couldn't update Netlify (${e.message}). Check NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID in .env.`);
       say("Guests can use the direct link below in the meantime.");
