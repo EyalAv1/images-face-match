@@ -20,6 +20,7 @@ export default function FaceFinder() {
   const [step, setStep] = useState<Step>("intro");
   const [error, setError] = useState<string | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
+  const [view, setView] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [viewer, setViewer] = useState<number | null>(null);
@@ -105,6 +106,7 @@ export default function FaceFinder() {
       const res = await fetch("/api/match", { method: "POST", headers: { "content-type": "image/jpeg" }, body: blob });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
+      setView(data.view);
       setPhotos(data.photos);
       setSelected(new Set());
       setSelecting(false);
@@ -118,6 +120,7 @@ export default function FaceFinder() {
   const restart = async () => {
     await fetch("/api/match", { method: "DELETE" }).catch(() => {});
     setPhotos([]);
+    setView("");
     setSelected(new Set());
     setSelecting(false);
     setViewer(null);
@@ -275,7 +278,7 @@ export default function FaceFinder() {
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={`/api/photos/${p.n}?size=thumb`}
+                      src={`/api/photos/${p.n}?size=thumb&v=${view}`}
                       alt=""
                       loading="lazy"
                       draggable={false}
@@ -333,7 +336,7 @@ export default function FaceFinder() {
           </div>
           <div className="relative flex flex-1 items-center justify-center overflow-hidden">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={`/api/photos/${viewer}?size=preview`} alt="" draggable={false} className="max-h-full max-w-full object-contain" />
+            <img src={`/api/photos/${viewer}?size=preview&v=${view}`} alt="" draggable={false} className="max-h-full max-w-full object-contain" />
             {viewer > 0 && (
               <button onClick={() => setViewer(viewer - 1)} aria-label="Previous" className="absolute left-2 rounded-full bg-white/10 px-4 py-6 text-2xl text-white hover:bg-white/20">
                 ‹

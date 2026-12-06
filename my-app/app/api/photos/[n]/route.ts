@@ -15,13 +15,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ n: string }> })
   const n = Number((await ctx.params).n);
   if (!Number.isInteger(n) || n < 0 || n >= session.photos.length) return json({ error: "Not found" }, 404);
 
-  const size = new URL(req.url).searchParams.get("size") === "preview" ? "preview" : "thumb";
+  const params = new URL(req.url).searchParams;
+  // The URL must name this match; a stale URL from an earlier selfie is refused.
+  if (params.get("v") !== session.view) return json({ error: "Not found" }, 404);
+  const size = params.get("size") === "preview" ? "preview" : "thumb";
   try {
     const bytes = await readSized(session.photos[n], size);
     return new Response(new Uint8Array(bytes), {
       headers: {
         "content-type": "image/jpeg",
         "cache-control": "private, max-age=1800",
+        vary: "Cookie",
         "content-disposition": "inline",
       },
     });

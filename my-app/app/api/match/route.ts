@@ -62,7 +62,7 @@ export async function POST(req: Request) {
   const keys = findMatches(me.embedding);
   const store = await cookies();
   deleteSession(store.get(SESSION_COOKIE)?.value);
-  const { id } = createSession(keys);
+  const { id, session } = createSession(keys);
   store.set(SESSION_COOKIE, id, {
     httpOnly: true,
     sameSite: "strict",
@@ -73,6 +73,7 @@ export async function POST(req: Request) {
 
   return json({
     count: keys.length,
+    view: session.view,
     photos: keys.map((key, n) => {
       const p = getPhoto(key)!;
       return { n, width: p.width, height: p.height };
